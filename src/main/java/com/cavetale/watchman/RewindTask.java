@@ -22,11 +22,13 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 
 @RequiredArgsConstructor
 public final class RewindTask extends BukkitRunnable {
+    /** Keep the final picture free of messages for this long. */
+    private static final int HOLD_TICKS = 100;
     private final WatchmanPlugin plugin;
     private final Player player;
     private final List<Action> actions;
     private final long delay;
-    private final int blocksPerTick;
+    private final int durationInTicks;
     private final Cuboid cuboid;
     private final Set<Flag> flags;
     private final Location moveFrom;
@@ -35,6 +37,7 @@ public final class RewindTask extends BukkitRunnable {
     private int actionIndex = 0;
     private World world;
     private int ticks;
+    private RewindPacing pacing;
 
     @RequiredArgsConstructor
     public enum Flag {
@@ -44,24 +47,35 @@ public final class RewindTask extends BukkitRunnable {
         KEEP_LIGHT("Keep light blocks"),
         REVERSE("Revert animation"),
         MOVE("Apply movement: pos 1, pos 2, center"),
-        AIR("Turn all origin blocks into air");
+        AIR("Turn all origin blocks into air"),
+        CAP_BURSTS("Limit the time spent on mass edits, such as WorldEdit");
 
         public final String description;
     }
 
     public void start() {
         world = player.getWorld();
-        player.sendMessage(text("Rewinding " + actions.size() + " actions, bpt: " + blocksPerTick + ", flags: " + flags, YELLOW));
+        player.sendMessage(text("Rewinding " + actions.size() + " actions, ticks: " + durationInTicks + ", flags: " + flags, YELLOW));
         if (!flags.contains(Flag.REVERSE)) {
             hideEntities();
             hideBlocks();
         } else {
             actionIndex = actions.size() - 1;
         }
+        pacing = createPacing();
         runTaskTimer(plugin, 200L, 1L);
         if (flags.contains(Flag.MOVE) && moveFrom != null) {
             player.teleport(moveFrom, TeleportCause.PLUGIN);
         }
+    }
+
+    private RewindPacing createPacing() {
+        final long[] times = new long[actions.size()];
+        for (int i = 0; i < times.length; i += 1) {
+            final int index = flags.contains(Flag.REVERSE) ? times.length - 1 - i : i;
+            times[i] = actions.get(index).getLog().getTime();
+        }
+        return new RewindPacing(times, flags.contains(Flag.CAP_BURSTS));
     }
 
     public void hideEntities() {
@@ -113,25 +127,35 @@ public final class RewindTask extends BukkitRunnable {
         if (ticks == 0) {
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_XYLOPHONE, SoundCategory.MASTER, 1.0f, 2.0f);
         }
-        boolean res = flags.contains(Flag.REVERSE)
-            ? runReverse()
-            : runForward();
-        if (!res) {
-            if (!flags.contains(Flag.REVERSE)) {
-                showEntities();
+        ticks += 1;
+        if (flags.contains(Flag.MOVE)) {
+            player.teleport(getMoveLocation(), TeleportCause.PLUGIN);
+        }
+        if (ticks <= durationInTicks) {
+            final int actionCount = pacing.advance(getProgress());
+            if (flags.contains(Flag.REVERSE)) {
+                runReverse(actionCount);
+            } else {
+                runForward(actionCount);
             }
+        }
+        if (ticks == durationInTicks && !flags.contains(Flag.REVERSE)) {
+            showEntities();
+        }
+        if (ticks - HOLD_TICKS >= durationInTicks) {
             player.sendMessage(text("Rewind done!", YELLOW));
             player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_XYLOPHONE, SoundCategory.MASTER, 1.0f, 1.0f);
             cancel();
         }
-        ticks += 1;
+    }
+
+    private double getProgress() {
+        return Math.min(1.0, (double) ticks / (double) durationInTicks);
     }
 
     private Location getMoveLocation() {
         if (moveFrom == null || moveTo == null) return player.getLocation();
-        double progress = (double) actionIndex / (double) actions.size();
-        progress = Math.max(0, Math.min(1, progress));
-        if (flags.contains(Flag.REVERSE)) progress = 1.0 - progress;
+        final double progress = getProgress();
         double ssergorp = 1.0 - progress;
         final double x;
         final double z;
@@ -180,14 +204,8 @@ public final class RewindTask extends BukkitRunnable {
         return location;
     }
 
-    private boolean runForward() {
-        if (flags.contains(Flag.MOVE)) {
-            player.teleport(getMoveLocation(), TeleportCause.PLUGIN);
-        }
-        for (int i = 0; i < blocksPerTick; i += 1) {
-            if (actionIndex >= actions.size()) {
-                return false;
-            }
+    private void runForward(final int actionCount) {
+        while (actionIndex < actionCount) {
             Action row = actions.get(actionIndex++);
             Block block = world.getBlockAt(row.getX(), row.getY(), row.getZ());
             BlockData blockData = row.getNewBlockData();
@@ -205,20 +223,13 @@ public final class RewindTask extends BukkitRunnable {
             }
             player.sendBlockChange(block.getLocation(), blockData);
         }
-        return true;
     }
 
-    private boolean runReverse() {
-        if (flags.contains(Flag.MOVE)) {
-            player.teleport(getMoveLocation(), TeleportCause.PLUGIN);
-        }
-        if (actionIndex == actions.size() - 1) {
+    private void runReverse(final int actionCount) {
+        if (ticks == 1) {
             hideEntities();
         }
-        for (int i = 0; i < blocksPerTick; i += 1) {
-            if (actionIndex < 0) {
-                return false;
-            }
+        while (actions.size() - 1 - actionIndex < actionCount) {
             Action row = actions.get(actionIndex--);
             Block block = world.getBlockAt(row.getX(), row.getY(), row.getZ());
             BlockData blockData = row.getOldBlockData();
@@ -228,6 +239,5 @@ public final class RewindTask extends BukkitRunnable {
             }
             player.sendBlockChange(block.getLocation(), blockData);
         }
-        return true;
     }
 }

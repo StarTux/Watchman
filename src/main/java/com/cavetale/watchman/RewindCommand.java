@@ -77,8 +77,8 @@ public final class RewindCommand extends AbstractCommand<WatchmanPlugin> {
                 }
                 Cuboid cuboid = WorldEdit.getSelection(player);
                 if (cuboid == null) cuboid = Cuboid.ZERO;
-                rewindCallback(player, session, duration, cuboid, flags);
                 player.sendMessage("Preparing rewind of " + cuboid + " within " + duration + "s...");
+                rewindCallback(player, session, duration, cuboid, flags);
             });
         return true;
     }
@@ -87,16 +87,19 @@ public final class RewindCommand extends AbstractCommand<WatchmanPlugin> {
         Location loc1 = pos1 != null && pos1.getWorld().equals(player.getWorld()) ? pos1 : null;
         Location loc2 = pos2 != null && pos2.getWorld().equals(player.getWorld()) ? pos2 : null;
         Location loc3 = center != null && center.getWorld().equals(player.getWorld()) ? center : null;
-        int durationInTicks = duration * 20;
+        final int durationInTicks = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, duration * 20L));
         List<Action> actions = new ArrayList<>(session.getActions());
         actions.removeIf(a -> a.getActionType().category != ActionType.Category.BLOCK);
-        int blocksPerTick = Math.max(1, actions.size() / durationInTicks);
+        if (actions.isEmpty()) {
+            player.sendMessage(text("Lookup contains no block changes", RED));
+            return;
+        }
         Collections.sort(actions, (a, b) -> {
                 int val = Long.compare(a.getLog().getTime(), b.getLog().getTime());
                 if (val != 0) return val;
                 return Long.compare(a.getLog().getId(), b.getLog().getId());
             });
-        RewindTask task = new RewindTask(plugin, player, actions, 100L, blocksPerTick, cuboid, flags, loc1, loc2, loc3);
+        RewindTask task = new RewindTask(plugin, player, actions, 100L, durationInTicks, cuboid, flags, loc1, loc2, loc3);
         task.start();
     }
 
